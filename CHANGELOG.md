@@ -2,6 +2,18 @@
 
 User-visible changes in labnoteO Desktop. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.2.8 - 2026-12-21
+
+### New
+
+- **labnoteO Desktop continues as Biofoundry Workbench.** From this version the app's updates come from
+  Biofoundry Workbench. When Workbench is ready, the button at the bottom left reads **Move to Workbench**.
+  Clicking it saves open notes and installs Workbench next to labnoteO Desktop, which is not removed.
+- **Your setup comes along.** On its first start Workbench takes over this PC's settings, vault list,
+  per-vault settings, assistant settings and chat history, integration keys and GitHub sign-in, and the
+  theme, language and recent files. labnoteO Desktop's own data stays as it is.
+- Once Workbench has run on this PC, labnoteO Desktop stops offering it.
+
 ## 0.2.0 - 2026-11-12
 
 ### New
