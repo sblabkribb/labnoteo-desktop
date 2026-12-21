@@ -1,31 +1,17 @@
-# When sync-core cannot follow a new labnoteO release because the app's copies of core code (src/labnote/port/*.ts)
-# no longer match it ("port drift"), Claude re-ports the changed code, the checks run, and a pull request opens.
-# A person reads the pull request and merges it; merging starts sync-core, which then bumps the version and
-# releases (the release chain in sync-core.yml does the rest). Nothing is merged or released by this workflow.
-#
-# One-time setup (maintainer): add the repository secret ANTHROPIC_API_KEY (an Anthropic API key).
-# Without it this workflow only prints a notice and the core-sync issue that sync-core opened stays the signal.
-#
-# Safety:
-#   - The prompt is fixed text. Nothing from an issue, a comment or the upstream release notes reaches it.
-#   - It runs only for failed sync-core runs of this repository on main (schedule, dispatch or repository_dispatch).
-#   - Claude may edit files and run npm, node and git inside the checkout; it has no GitHub token (the token is
-#     used by the steps that push and open the pull request, after Claude has finished) and no other secret.
-#   - The pull request is only opened when install, tests and build pass.
+# Claude prepares the desktop core update on Ubuntu.
+# Windows tests and builds the proposed changes before a separate job opens a PR.
+# A human merges the core update PR, which starts the existing release chain.
 name: core-port-fix
 
 on:
   workflow_run:
     workflows: [sync-core]
     types: [completed]
+  workflow_dispatch:
   pull_request:
     types: [closed]
 
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
-  actions: write
+permissions: {}
 
 concurrency:
   group: core-port-fix
@@ -34,29 +20,37 @@ concurrency:
 jobs:
   port:
     if: >-
-      github.event_name == 'workflow_run' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'failure' &&
       github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
-    runs-on: windows-latest
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     defaults:
       run:
         shell: bash
+    outputs:
+      latest: ${{ steps.find.outputs.latest }}
+      current: ${{ steps.find.outputs.current }}
+      patch: ${{ steps.patch.outputs.ready }}
     steps:
-      - name: Is there a key for Claude?
+      - name: Check whether the Claude API key is configured
         id: key
         env:
           HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
         run: |
           echo "has=$HAS_KEY" >> "$GITHUB_OUTPUT"
           if [ "$HAS_KEY" != true ]; then
-            echo "::notice::core-port-fix is idle: the repository secret ANTHROPIC_API_KEY is not set."
+            echo "::notice::core-port-fix is idle: ANTHROPIC_API_KEY is not configured."
           fi
 
       - uses: actions/checkout@v4
         if: steps.key.outputs.has == 'true'
         with:
-          ref: main
+          ref: ${{ github.sha }}
           submodules: recursive
           fetch-depth: 0
           persist-credentials: false
@@ -66,7 +60,7 @@ jobs:
         if: steps.key.outputs.has == 'true'
         run: bash .github/scripts/find-core-release.sh | tee -a "$GITHUB_OUTPUT"
 
-      - name: Is a port pull request already open for it?
+      - name: Check for an existing core update PR
         id: existing
         if: steps.key.outputs.has == 'true' && steps.find.outputs.behind == 'true'
         env:
@@ -74,9 +68,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
           LATEST: ${{ steps.find.outputs.latest }}
         run: |
-          n=$(gh pr list --state open --head "claude/core-port-$LATEST" --json number --jq '.[0].number' || true)
-          echo "pr=$n" >> "$GITHUB_OUTPUT"
-          if [ -n "$n" ]; then echo "::notice::PR #$n already ports $LATEST"; fi
+          number=$(gh pr list --state open --head "claude/core-port-$LATEST" \
+            --json number --jq '.[0].number // empty')
+          echo "pr=$number" >> "$GITHUB_OUTPUT"
+          if [ -n "$number" ]; then
+            echo "::notice::PR #$number already updates the core to $LATEST."
+          fi
 
       - uses: actions/setup-node@v4
         if: steps.key.outputs.has == 'true' && steps.find.outputs.behind == 'true' && steps.existing.outputs.pr == ''
@@ -93,86 +90,178 @@ jobs:
           git -C app/vendor/labnoteo checkout --quiet "$LATEST"
           cd app
           npm install --no-audit --no-fund
-          npm ci --no-audit --no-fund
 
       - name: Claude re-ports the changed core code
         id: claude
         if: steps.prepare.outcome == 'success'
-        continue-on-error: true
+        timeout-minutes: 25
         uses: anthropics/claude-code-action@6a5ea47b830d07cbc07c0e5ab22e20e16ae1961b # v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
           prompt: |
-            This repository is labnoteO Desktop. The core (git submodule app/vendor/labnoteo) was just moved to the newest
-            release and is checked out. The app keeps copies of some core files in app/src/labnote/port/*.ts, each with a
-            header "// Ported from app/vendor/labnoteo/<file>:<from>-<to> sha256:<hash>". The tests
-            app/src/labnote/__tests__/provenance.test.ts and koCoverage.test.ts fail because the core changed.
-            Fix that for good, in the app only (never edit app/vendor/):
-            1. In app/, run `npm test` and list the failing tests.
-            2. For each failing ported file, read the upstream change (`git -C app/vendor/labnoteo diff
-               $(git rev-parse origin/main:app/vendor/labnoteo) HEAD -- <file>`: the core commit main had, to the one now
-               checked out) and re-port it by the porting rule in
-               docs/superpowers/plans/2026-11-06-notebook-commands.md ("Porting rule"): keep the app's own adaptations,
-               bring in the upstream behaviour change, update the header range, the hash (node app/scripts/portHash.mjs),
-               the version line and the Changes line. Where the app has no equivalent of a new core feature, say so in
-               the Changes line instead of inventing UI.
-            3. Add any missing Korean keys the way koCoverage expects.
-            4. Run `npm test` and `npm run build` in app/ until both pass. Do not commit; do not touch app/package-lock.json
-               beyond what npm already wrote. Do not change workflow files, secrets or anything outside app/.
-            Finish with a short plain-text summary of what changed upstream and what you did per file.
+            This is labnoteO Desktop. Its core submodule, app/vendor/labnoteo,
+            is checked out at the newest release. Update the desktop code under app/src/.
+
+            1. From app/, run:
+               npx vitest run src/labnote/__tests__/provenance.test.ts src/labnote/__tests__/commandInventory.test.ts
+            2. For each failing ported file, inspect the upstream changes with
+               git -C app/vendor/labnoteo diff $(git rev-parse HEAD:app/vendor/labnoteo) HEAD -- <file>
+               Run that command from the repository root. Follow the "Porting rule" in
+               docs/superpowers/plans/2026-11-06-notebook-commands.md. Preserve desktop
+               adaptations, port applicable behavior changes, and update source ranges,
+               hashes using app/scripts/portHash.mjs, version lines, and Changes lines.
+               Record upstream behavior that has no desktop equivalent in the Changes line.
+            3. Reconcile new vendor command IDs in commandInventory. Record unimplemented
+               commands in the existing deferred inventory with their intended sub-project.
+               Add any missing Korean keys required by koCoverage.
+            4. Re-run the focused checks and affected tests. The Windows job runs the full
+               suite and build. Keep compatibility checks intact and fix any failures they find.
+
+            Edit only app/src/. Leave app/vendor/, app/package-lock.json, and workflows
+            as prepared. Do not commit or push. Finish with a short summary of the changes.
           claude_args: >-
             --max-turns 120
-            --allowedTools "Read,Write,Edit,MultiEdit,Glob,Grep,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git rev-parse:*),Bash(git -C app/vendor/labnoteo:*),Bash(git submodule status:*)"
+            --allowedTools "Read,Write,Edit,MultiEdit,Glob,Grep,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git rev-parse:*),Bash(git -C app/vendor/labnoteo diff:*),Bash(git submodule status:*)"
 
-      - name: Checks
-        id: checks
-        if: steps.prepare.outcome == 'success'
+      - name: Package the proposed changes
+        id: patch
+        if: steps.claude.outcome == 'success'
+        run: |
+          git add -A -- app/src
+          git add -- app/vendor/labnoteo app/package-lock.json
+          git diff --cached HEAD --binary --full-index --submodule=short -- \
+            app/src app/vendor/labnoteo app/package-lock.json \
+            > "$RUNNER_TEMP/core-port.patch"
+          test -s "$RUNNER_TEMP/core-port.patch"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.patch.outputs.ready == 'true'
+        with:
+          name: core-port-patch
+          path: ${{ runner.temp }}/core-port.patch
+          if-no-files-found: error
+
+  windows-checks:
+    needs: port
+    if: needs.port.outputs.patch == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      tree: ${{ steps.apply.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: core-port-patch
+          path: ${{ runner.temp }}/core-port
+
+      - name: Apply the proposed changes
+        id: apply
+        run: |
+          git apply --index "$RUNNER_TEMP/core-port/core-port.patch"
+          git submodule update --init --recursive
+          git diff --exit-code --ignore-submodules=none
+          tree=$(git write-tree)
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test and build on Windows
         working-directory: app
         run: |
           npm ci --no-audit --no-fund
           npm test
           npm run build
 
+  publish:
+    needs: [port, windows-checks]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: core-port-patch
+          path: ${{ runner.temp }}/core-port
+
+      - name: Verify the Git tree matches the Windows-tested tree
+        env:
+          VERIFIED_TREE: ${{ needs.windows-checks.outputs.tree }}
+        run: |
+          git apply --cached "$RUNNER_TEMP/core-port/core-port.patch"
+          tree=$(git write-tree)
+          test "$tree" = "$VERIFIED_TREE"
+
       - name: Open the pull request
-        if: steps.checks.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          LATEST: ${{ steps.find.outputs.latest }}
-          CURRENT: ${{ steps.find.outputs.current }}
+          LATEST: ${{ needs.port.outputs.latest }}
+          CURRENT: ${{ needs.port.outputs.current }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add app/vendor/labnoteo app/package-lock.json app/src
-          git commit -m "chore(core): follow labnoteO $LATEST (ports re-done by Claude)" \
-            -m "Moves app/vendor/labnoteo from $CURRENT to $LATEST and re-ports the changed core code in app/src/labnote/port. Install, tests and build pass. Read the diff before merging."
+          git commit -m "chore(core): follow labnoteO $LATEST"
+
+          branch="claude/core-port-$LATEST"
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git push --quiet "$remote" "HEAD:refs/heads/claude/core-port-$LATEST"
-          gh pr create --base main --head "claude/core-port-$LATEST" \
-            --title "Follow labnoteO $LATEST (ports re-done by Claude)" \
-            --body "sync-core could not follow labnoteO $LATEST because the app's copies of core code no longer matched it. Claude re-ported the changed code; install, tests and build pass in this run.
+          git push --quiet "$remote" "HEAD:refs/heads/$branch"
 
-          Review the changes in app/src/labnote/port (each file's header says what changed upstream and what was kept), then merge. Merging starts sync-core, which bumps the version and releases.
+          pr_url=$(gh pr create --base main --head "$branch" \
+            --title "Follow labnoteO $LATEST" \
+            --body "Updates labnoteO core from $CURRENT to $LATEST. Claude prepared the changes on Ubuntu. The same Git tree passed npm ci, npm test, and npm run build on Windows.
 
-          Log: $RUN_URL"
+          Review the changes before merging. Merging starts sync-core.
 
-      - name: Say that it did not work
-        if: failure() || (steps.prepare.outcome == 'success' && steps.checks.outcome != 'success')
+          Workflow run: $RUN_URL")
+          echo "$pr_url"
+          echo "Core update PR: $pr_url" >> "$GITHUB_STEP_SUMMARY"
+
+  report-failure:
+    needs: [port, windows-checks, publish]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Report the failure
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          gh label create core-sync --color D93F0B --description 'labnoteO core update needs attention' 2>/dev/null || true
-          existing="$(gh issue list --label core-sync --state open --search 'in:title "core-port-fix could not port"' --json number --jq '.[0].number' || echo unknown)"
+          gh label create core-sync --color D93F0B \
+            --description 'labnoteO core update needs attention' 2>/dev/null || true
+          existing=$(gh issue list --label core-sync --state open \
+            --search 'in:title "core-port-fix could not port"' \
+            --json number --jq '.[0].number // empty')
           if [ -z "$existing" ]; then
-            gh issue create --label core-sync --title "core-port-fix could not port the new core" \
-              --body "Claude could not make install, tests and build pass after moving the core. Nothing was pushed. Log: $RUN_URL" \
-              || echo "::warning::Could not open the issue"
+            gh issue create --label core-sync \
+              --title "core-port-fix could not port the new core" \
+              --body "The automated core port failed. Open the run to see which job failed: $RUN_URL"
           fi
-          exit 1
 
   start-sync:
     if: >-
@@ -181,6 +270,8 @@ jobs:
       startsWith(github.event.pull_request.head.ref, 'claude/core-port-') &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
     steps:
       - name: Start sync-core so the merged core is released
         env:
