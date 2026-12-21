@@ -1,5 +1,5 @@
-// Ported from app/vendor/labnoteo/src/scan/decode.ts:1-172 sha256:130fa3cb6c8e68d1
-// labnoteO 0.140.2, Apache-2.0.
+// Ported from app/vendor/labnoteo/src/scan/decode.ts:1-178 sha256:f4973ee8dbdcda93
+// labnoteO 0.143.0, Apache-2.0.
 // Changes: draw, findQr, isBlankPage and renderJpeg take an injected Raster (draw(src, sx, sy, sw, sh, w, h),
 // imageData(w, h), jpeg(src, rotation, maxEdge, quality)) so tests run without OffscreenCanvas, and offscreenRaster()
 // is the OffscreenCanvas one the worker uses (the vendor's canvas code moved into it unchanged); stretchContrast makes
@@ -7,6 +7,8 @@
 // has no window); renderJpeg re-encodes at quality -0.1 steps down to 0.5 while the blob is over MAX_IMAGE_BYTES
 // (20 MiB), then throws ScanImageTooLarge; Source is exported; loadBitmap is unchanged (createImageBitmap exists in
 // both the window and the worker, so it needs no Raster).
+// Changes: 0.143.0: loadBitmap throws ScanImageDecodeError (cause: the createImageBitmap error) for bytes it cannot
+// decode, taken as is; it runs on the main thread (port/pageDecoder.ts), so the pipeline's instanceof check sees it.
 /**
  * Reading a page image: what format it is, where its QR code is and what it
  * says, which way up the page is, and whether it is blank. Canvas based, so
@@ -229,6 +231,12 @@ export async function renderJpeg(
 }
 
 /** Decode image bytes with the camera's EXIF orientation applied. */
-export function loadBitmap(bytes: ArrayBuffer): Promise<ImageBitmap> {
-  return createImageBitmap(new Blob([bytes]), { imageOrientation: 'from-image' });
+export class ScanImageDecodeError extends Error {}
+
+export async function loadBitmap(bytes: ArrayBuffer): Promise<ImageBitmap> {
+  try {
+    return await createImageBitmap(new Blob([bytes]), { imageOrientation: 'from-image' });
+  } catch (error) {
+    throw new ScanImageDecodeError('Could not decode scan image', { cause: error });
+  }
 }

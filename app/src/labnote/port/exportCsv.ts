@@ -1,15 +1,17 @@
-// Ported from app/vendor/labnoteo/src/exportCsv.ts:33-697 sha256:a43e8b973cad144b
-// labnoteO 0.142.0, Apache-2.0.
+// Ported from app/vendor/labnoteo/src/exportCsv.ts:35-839 sha256:6e9efc97ac4bde3f
+// labnoteO 0.143.0, Apache-2.0.
 // Changes: LabnotePlugin → CsvCtx (host, vaultRoot, refresh); TFile → a vault-relative path string (noteLabel and the CSV names use its base name); plugin.t → host.t; plugin.app.vault.read and plugin.fs → host.fs, the editor-aware fs, so an open note's buffer with unsaved edits is what is exported (A-R1); vault.adapter.write → host.fs.write with the BOM-led string (Rust writes it as UTF-8, EF BB BF).
 // Changes: fileManager.renameFile → host.fs.rename, without link updates (A-R4); the "not in the vault index" check is gone (a missing CSV fails the rename instead); vault.getFileByPath for the experiment's notes → every `.md` name host.fs.list gives (the app has no file index to check them against).
 // Changes: new Notice(text) → host.notify('info', text); new Notice(`⚠️ ${text}`, 15000) → host.notify('warn', text, { ms: 15000 }) (the warn toast marks it, so no ⚠️ prefix, A-R5); confirmModal → host.confirm(msg, { confirmLabel, destructive }); listFileNames / trashTableCsvs from ./tableCsvFiles; windowsPathsOver(app, …) → windowsPathsOver(ctx.vaultRoot, …) from ./experiments.
 // Changes: offerStaleCsvCleanup picks between two host.t calls instead of passing a ternary key to one (same text; the ko coverage test reads keys off the call).
-// Changes: isFileLocked also accepts FsCommandError.code EBUSY (the Rust `locked` kind); EPERM/EACCES kept.
+// Changes: isFileLocked (still used for writes) also accepts FsCommandError.code EBUSY (the Rust `locked` kind); EPERM/EACCES kept.
 // Changes: withCaretGuard / CARET_GRACE_MS removed (an Obsidian focus quirk, #470; A-R2); explorerHint removed (the app tree lists .csv files, A-R7).
 // Changes: the active file → ctx.activePath(); the vault is re-read (ctx.refresh()) after an export or cleanup that may have changed files.
 // Changes: 0.142.0 (#590): NoteCsvPlan also keeps the text and path it was planned from (source, sourcePath) and the lines of issue markers inside a table (invalidMarkers, from core parseIssueMarkers); an export that finds a marker in a table refuses with the list of positions (refuseInvalidMarkers); before writing, and before the stale-CSV cleanup trashes anything, sourcesMatch re-reads the notes (and, for a folder, lists them again) and stops with 'The notes changed during export…' when they differ; offerStaleCsvCleanup takes the stillCurrent check and re-reads the orphan CSVs so only still-orphaned ones are trashed. new Notice(…, 10000) → host.notify('warn', …, { ms: 10000 }); vault.read → host.fs.read.
+// Changes: 0.143.0: a note with a table that has no blank line above it exports nothing (its CSVs are kept; skippedText names the lines: 'CSV files for these notes were kept: {0}.'); the plan reads every CSV it touches once (csvSnapshot, port/csvSnapshot.ts; an unreadable one is locked, replacing readCsv) and renames only from a readable CSV to an absent name; the export stops with 'CSV files changed during export…' when a CSV differs from what was read, and writeNoteCsvExport checks the note and each CSV again before each rename and write and stops with 'Notes or CSV files changed during export…'; a write that fails for another reason than a lock is listed ('Could not write these CSV files: {0}.') instead of throwing; the unchanged count is counted, not derived; the stale-CSV cleanup (cleanupAfterExport) runs only after an export with no change, failure, lock or rename left undone, offers only readable CSVs of notes still as planned, and trashes one only while its text is unchanged (trashTableCsvs mayTrash); a folder export goes note by note (a changed note is named and skipped, the others are written) instead of stopping when any note or the folder's note list changed. csvTableBlankLineRepair is ported as is.
+// Changes: 0.143.0, app adaptations: the plugin's `unsaved` plan field, hasUnsavedText and the 'Save these notes and export again…' sentence have no app equivalent: host.fs reads an open note's buffer, so the export already uses the unsaved text (A-R1). offerBlankLineRepair becomes blankLineRepair, which returns the 'Add blank lines and export again' button as a toast action (host.notify opts.action) put on the held or export notice (a 'warn' notice, so it stays until closed) instead of a separate 15 s Notice built from a DOM fragment; confirmModal → host.confirm; plugin.run → a caught promise; vault.process plus the re-read → processNote (port of the editor-aware note write: one undo step in an open note, refused while it is busy) with a transform that changes only the planned text, which it gets without a BOM and with LF line ends, so the repair is planned on that form; new Notice(text) for the failures → host.notify('warn', …).
 import * as posix from '@labnoteo/core/posix';
-import { parseIssueMarkers } from '@labnoteo/core';
+import { isInFrontMatter, parseIssueMarkers } from '@labnoteo/core';
 import {
   classifyCsvOverwrites,
   csvRowCount,
@@ -20,6 +22,7 @@ import {
   type CsvOverwriteKind,
   type ExcelRiskCell,
   type ExcelRiskKind,
+  type MarkdownTableRange,
 } from '@labnoteo/core/lib/exportTablesCsv';
 import { getExperimentDir } from '@labnoteo/core/lib/labnoteStructure';
 import { EXCEL_PATH_MAX } from '@labnoteo/core/lib/regexUtils';
@@ -30,6 +33,9 @@ import {
   staleTableCsvs,
 } from '@labnoteo/core/lib/workflowStructure';
 import type { CommandContext } from '../commands/context';
+import { processNote } from '../openNotes';
+import type { ToastAction } from '../host/toastStore';
+import { csvSnapshot } from './csvSnapshot';
 import { windowsPathsOver } from './experiments';
 import { listFileNames, trashTableCsvs } from './tableCsvFiles';
 
@@ -63,16 +69,6 @@ function isFileLocked(err: unknown): boolean {
   return /^(EBUSY|EPERM|EACCES)\b/.test(err instanceof Error ? err.message : String(err));
 }
 
-/** The CSV at `path` without BOM and CRLF, or `locked` when it cannot be read (#476). */
-async function readCsv(ctx: CsvCtx, path: string): Promise<string | { locked: true }> {
-  try {
-    return normalizeCsv(await ctx.host.fs.read(path));
-  } catch (err) {
-    if (!isFileLocked(err)) throw err;
-    return { locked: true };
-  }
-}
-
 /** A note's tables as CSVs, worked out before anything is written. */
 interface NoteCsvPlan {
   /** The note's vault path. */
@@ -85,6 +81,10 @@ interface NoteCsvPlan {
   dir: string;
   /** Tables left out: no blank line above them, or inside a comment. */
   notRendered: number;
+  /** 1-based lines where the tables with no blank line above them start; while there are any, nothing is exported. */
+  missingLines: number[];
+  /** Every CSV path the plan touches, as read when it was planned (csvSnapshot: text, null when absent, undefined when unreadable). */
+  csvs: Map<string, string | null | undefined>;
   hidden: number;
   outputs: CsvOutput[];
   renames: ReadonlyArray<{ from: string; to: string }>;
@@ -96,7 +96,8 @@ interface NoteCsvPlan {
 async function planNoteCsvExport(ctx: CsvCtx, file: string): Promise<NoteCsvPlan> {
   const { host } = ctx;
   const content = await host.fs.read(file);
-  const { tables, notRendered, hidden } = scanMarkdownTables(content);
+  const ranges: MarkdownTableRange[] = [];
+  const { tables, notRendered, hidden } = scanMarkdownTables(content, ranges);
   const dir = posix.dirname(file);
   const name = posix.basename(file);
   const plan: NoteCsvPlan = {
@@ -106,39 +107,46 @@ async function planNoteCsvExport(ctx: CsvCtx, file: string): Promise<NoteCsvPlan
     invalidMarkers: parseIssueMarkers(content.replace(/\r\n/g, '\n')).malformed.filter(m => m.reason === 'table').map(m => m.line),
     dir,
     notRendered,
+    missingLines: ranges.filter(range => range.kind === 'not-rendered').map(range => range.startLine + 1),
+    csvs: new Map(),
     hidden,
     outputs: [],
     renames: [],
     moved: [],
     headerChanged: [],
   };
-  if (tables.length === 0) return plan;
+  if (notRendered || tables.length === 0) return plan;
 
   const siblings = await host.fs.list(dir);
   const names = planTableCsvNames(name, siblings, tables.length);
-  const renamedFrom = new Map(names.renames.map(r => [r.to, r.from]));
-  const outputs = await Promise.all(
-    tables.map(async table => {
-      const csvName = names.names[table.index];
+  const paths = new Set([...names.names, ...names.renames.map(r => r.from), ...names.stale]);
+  await Promise.all(
+    [...paths].map(async csvName => {
       const path = posix.join(dir, csvName);
-      // A CSV still to be renamed holds the old content of this table.
-      const current = posix.join(dir, renamedFrom.get(csvName) ?? csvName);
-      const csv = tableToCsv(table.rows, { bom: true });
-      const read = (await host.fs.exists(current)) ? await readCsv(ctx, current) : undefined;
-      const output: CsvOutput = {
-        path,
-        csv,
-        fresh: normalizeCsv(csv),
-        header: table.rows[0] ?? [],
-        risky: excelRiskCells(table.rows),
-        ...(table.dropped ? { dropped: table.dropped } : {}),
-        ...(table.codePipe ? { codePipe: true } : {}),
-      };
-      if (typeof read === 'object') output.locked = true;
-      else output.old = read;
-      return output;
+      plan.csvs.set(path, await csvSnapshot(host.fs, path));
     })
   );
+  const renamedFrom = new Map(names.renames.map(r => [r.to, r.from]));
+  const outputs = tables.map(table => {
+    const csvName = names.names[table.index];
+    const path = posix.join(dir, csvName);
+    // A CSV still to be renamed holds the old content of this table.
+    const current = posix.join(dir, renamedFrom.get(csvName) ?? csvName);
+    const csv = tableToCsv(table.rows, { bom: true });
+    const read = plan.csvs.get(current);
+    const output: CsvOutput = {
+      path,
+      csv,
+      fresh: normalizeCsv(csv),
+      header: table.rows[0] ?? [],
+      risky: excelRiskCells(table.rows),
+      ...(table.dropped ? { dropped: table.dropped } : {}),
+      ...(table.codePipe ? { codePipe: true } : {}),
+    };
+    if (read === undefined || plan.csvs.get(path) === undefined) output.locked = true;
+    else if (read !== null) output.old = normalizeCsv(read);
+    return output;
+  });
   // `a → a` says nothing when two tables share a header: show what differs (#110).
   const sameHeaderHint = (old: string, fresh: string): string => {
     if (firstLine(old) !== firstLine(fresh)) return '';
@@ -154,12 +162,7 @@ async function planNoteCsvExport(ctx: CsvCtx, file: string): Promise<NoteCsvPlan
     0,
     ...siblingTableCsvs(name, siblings).map(f => Number(/_table(\d+)\.csv$/.exec(f)![1]))
   );
-  const staleOld = await Promise.all(
-    names.stale.map(async stale => {
-      const read = await readCsv(ctx, posix.join(dir, stale));
-      return typeof read === 'object' ? '' : read;
-    })
-  );
+  const staleOld = names.stale.map(stale => normalizeCsv(plan.csvs.get(posix.join(dir, stale)) ?? ''));
   const kinds = classifyCsvOverwrites(outputs, existingCount, staleOld);
   // A locked CSV is not written, so there is nothing to ask about it.
   const linesOf = (kind: CsvOverwriteKind) =>
@@ -169,7 +172,10 @@ async function planNoteCsvExport(ctx: CsvCtx, file: string): Promise<NoteCsvPlan
         o =>
           `- ${posix.basename(o.path)}: ${firstLine(o.old!)} → ${firstLine(o.fresh)}${sameHeaderHint(o.old!, o.fresh)}`
       );
-  return { ...plan, outputs, renames: names.renames, moved: linesOf('moved'), headerChanged: linesOf('headerChanged') };
+  const renames = names.renames.filter(
+    r => plan.csvs.get(posix.join(dir, r.from)) !== undefined && plan.csvs.get(posix.join(dir, r.to)) === null
+  );
+  return { ...plan, outputs, renames, moved: linesOf('moved'), headerChanged: linesOf('headerChanged') };
 }
 
 /** Ask once before overwriting CSVs that would change table or header; true when there is nothing to ask. */
@@ -200,6 +206,11 @@ interface CsvWriteResult {
   locked: string[];
   renamed: string[];
   notRenamed: number;
+  /** Paths of the CSVs whose write failed for another reason than a lock. */
+  failed: string[];
+  /** The note or a CSV changed while writing: the rest was not written. */
+  changed: boolean;
+  unchanged: number;
 }
 
 async function writeNoteCsvExport(ctx: CsvCtx, plan: NoteCsvPlan): Promise<CsvWriteResult> {
@@ -207,9 +218,21 @@ async function writeNoteCsvExport(ctx: CsvCtx, plan: NoteCsvPlan): Promise<CsvWr
   // Renamed before writing: the new name must be free when the CSV moves to it.
   const renamed: string[] = [];
   const notRenamed = new Set<string>();
+  const expected = new Map(plan.csvs);
+  const result: CsvWriteResult = { renamed, notRenamed: 0, written: [], locked: [], failed: [], changed: false, unchanged: 0 };
   for (const r of plan.renames) {
+    const from = posix.join(plan.dir, r.from);
+    const to = posix.join(plan.dir, r.to);
+    if (
+      !(await sourceMatches(ctx, plan)) ||
+      (await csvSnapshot(fs, from)) !== expected.get(from) ||
+      (await csvSnapshot(fs, to)) !== null
+    ) {
+      return { ...result, changed: true, notRenamed: notRenamed.size };
+    }
     try {
-      await fs.rename(posix.join(plan.dir, r.from), posix.join(plan.dir, r.to));
+      await fs.rename(from, to);
+      expected.set(to, expected.get(from));
       renamed.push(`${r.from} → ${r.to}`);
     } catch (err) {
       console.warn('[labnoteo] could not rename table CSV:', err);
@@ -217,23 +240,31 @@ async function writeNoteCsvExport(ctx: CsvCtx, plan: NoteCsvPlan): Promise<CsvWr
     }
   }
 
-  const written: string[] = [];
-  const locked: string[] = [];
+  const { written, locked, failed } = result;
   for (const o of plan.outputs) {
     if (o.locked) {
       locked.push(o.path);
       continue;
     }
-    if (o.old === o.fresh && !notRenamed.has(posix.basename(o.path))) continue;
+    if (!(await sourceMatches(ctx, plan)) || (await csvSnapshot(fs, o.path)) !== expected.get(o.path)) {
+      return { ...result, changed: true, notRenamed: notRenamed.size };
+    }
+    if (o.old === o.fresh && !notRenamed.has(posix.basename(o.path))) {
+      result.unchanged++;
+      continue;
+    }
     try {
       await fs.write(o.path, o.csv);
       written.push(o.path);
     } catch (err) {
-      if (!isFileLocked(err)) throw err;
-      locked.push(o.path);
+      if (isFileLocked(err)) locked.push(o.path);
+      else {
+        console.error('[labnoteo] CSV write failed:', o.path, err);
+        failed.push(o.path);
+      }
     }
   }
-  return { written, locked, renamed, notRenamed: notRenamed.size };
+  return { ...result, notRenamed: notRenamed.size };
 }
 
 /** CSVs named after `file` that no longer match one of its `tableCount` tables (#74). */
@@ -258,10 +289,17 @@ async function offerStaleCsvCleanup(
   stale: readonly string[],
   orphans: readonly string[] = [],
   notes: 'one' | 'many' = 'one',
-  stillCurrent?: () => Promise<boolean>
+  eligible?: (name: string) => Promise<boolean>
 ): Promise<string> {
   const { host } = ctx;
-  const total = stale.length + orphans.length;
+  const snapshots = new Map<string, string>();
+  for (const name of [...stale, ...orphans]) {
+    const raw = await csvSnapshot(host.fs, posix.join(dir, name));
+    if (typeof raw === 'string' && (!eligible || (await eligible(name)))) snapshots.set(name, raw);
+  }
+  stale = stale.filter(name => snapshots.has(name));
+  orphans = orphans.filter(name => snapshots.has(name));
+  const total = snapshots.size;
   if (total === 0) return '';
   const sections = [
     stale.length > 0
@@ -284,10 +322,15 @@ async function offerStaleCsvCleanup(
   ].filter(Boolean);
   const ok = await host.confirm(sections.join('\n\n'), { confirmLabel: host.t('Move to trash'), destructive: true });
   if (!ok) return host.t('{0} old CSV file(s) kept.', String(total));
-  if (stillCurrent && !(await stillCurrent())) return host.t('The notes changed during export. CSV cleanup was skipped.');
-  const freshOrphans = await orphanCsvsIn(ctx, dir);
-  const safeOrphans = orphans.filter(name => freshOrphans.includes(name));
-  const kept = orphans.length - safeOrphans.length + await trashTableCsvs(host, dir, [...stale, ...safeOrphans]);
+  const kept = await trashTableCsvs(
+    host,
+    dir,
+    [...snapshots.keys()],
+    async name =>
+      (!eligible || (await eligible(name))) &&
+      (!orphans.includes(name) || (await orphanCsvsIn(ctx, dir)).includes(name)) &&
+      (await csvSnapshot(host.fs, posix.join(dir, name))) === snapshots.get(name)
+  );
   const moved = host.t('{0} CSV file(s) moved to the trash.', String(total - kept));
   return kept > 0 ? `${moved} ${host.t('{0} old CSV file(s) kept.', String(kept))}` : moved;
 }
@@ -320,7 +363,12 @@ function skippedText(ctx: CsvCtx, plans: readonly NoteCsvPlan[]): string {
       ? host.t(
           '{0} table(s) were not exported: with no blank line above, the reading view shows them as text. Add a blank line above a table to export it.',
           String(notRendered)
-        ) + where(p => p.notRendered)
+        ) +
+        ' ' +
+        host.t(
+          'CSV files for these notes were kept: {0}.',
+          plans.flatMap(p => p.missingLines.map(line => `${p.sourcePath}:${line}`)).join(', ')
+        )
       : '',
     hidden > 0
       ? host.t(
@@ -343,18 +391,21 @@ function lockedText(ctx: CsvCtx, locked: readonly string[]): string {
   );
 }
 
-/** The export notice, held longer and marked as a warning when a CSV was locked (#476). */
-function showExportNotice(ctx: CsvCtx, parts: readonly string[], locked: readonly string[]): void {
+/**
+ * The export notice, held longer and marked as a warning when a CSV was locked (#476). With a blank-line `repair`
+ * (0.143.0) it carries the repair button and stays until closed, as the plugin's separate 15 s button notice would.
+ */
+function showExportNotice(ctx: CsvCtx, parts: readonly string[], result: CsvWriteResult, repair?: ToastAction): void {
   const text = parts.filter(Boolean).join(' ');
-  if (locked.length > 0) ctx.host.notify('warn', text, { ms: 15000 });
-  else ctx.host.notify('info', text);
+  if (result.locked.length > 0 || repair) ctx.host.notify('warn', text, { ms: 15000, ...(repair ? { action: repair } : {}) });
+  else ctx.host.notify(result.failed.length > 0 ? 'warn' : 'info', text);
 }
 
 /** The opening line of the export notice. */
-function exportedText(ctx: CsvCtx, result: CsvWriteResult, total: number): string {
+function exportedText(ctx: CsvCtx, result: CsvWriteResult): string {
   const { host } = ctx;
   const written = result.written.length;
-  const unchanged = total - written - result.locked.length;
+  const { unchanged } = result;
   if (written === 0 && unchanged === 0) return '';
   return written === 0
     ? host.t('The CSV files are already up to date ({0}).', String(unchanged))
@@ -382,16 +433,128 @@ function renameText(ctx: CsvCtx, result: CsvWriteResult): string {
     .join(' ');
 }
 
-/** Whether the notes still hold the text the export was planned from (#590). */
-async function sourcesMatch(ctx: CsvCtx, plans: readonly NoteCsvPlan[]): Promise<boolean> {
+/** Whether the note still holds the text the export was planned from (#590). */
+async function sourceMatches(ctx: CsvCtx, p: NoteCsvPlan): Promise<boolean> {
   try {
-    for (const p of plans) {
-      if (p.file !== p.sourcePath || (await ctx.host.fs.read(p.file)) !== p.source) return false;
-    }
-    return true;
+    return p.file === p.sourcePath && (await ctx.host.fs.read(p.file)) === p.source;
   } catch {
     return false;
   }
+}
+
+/** Whether every CSV the plan read still has the text it read (an unreadable one is not compared). */
+async function csvsMatch(ctx: CsvCtx, plan: NoteCsvPlan): Promise<boolean> {
+  for (const [path, expected] of plan.csvs) {
+    if (expected !== undefined && (await csvSnapshot(ctx.host.fs, path)) !== expected) return false;
+  }
+  return true;
+}
+
+/** A note with a table that has no blank line above it exports nothing, so its CSVs stay as they are. */
+const exportHeld = (plan: NoteCsvPlan): boolean => plan.notRendered > 0;
+
+function writeFailureText(ctx: CsvCtx, result: CsvWriteResult): string {
+  return result.failed.length
+    ? ctx.host.t('Could not write these CSV files: {0}.', result.failed.map(path => posix.basename(path)).join(', '))
+    : '';
+}
+
+/** The stale-CSV cleanup after an export, for the notes in `eligible`; the CSVs of every note in `plans` are not orphans. */
+async function cleanupAfterExport(
+  ctx: CsvCtx,
+  dir: string,
+  plans: readonly NoteCsvPlan[],
+  eligible: readonly NoteCsvPlan[],
+  mode: 'one' | 'many'
+): Promise<string> {
+  const staleOwners = new Map<string, NoteCsvPlan>();
+  for (const p of eligible) {
+    if (!(await sourceMatches(ctx, p))) continue;
+    for (const name of await staleCsvsOf(ctx, p.file, p.outputs.length)) staleOwners.set(name, p);
+  }
+  const names = await ctx.host.fs.list(dir);
+  const protectedNames = new Set(plans.flatMap(p => siblingTableCsvs(posix.basename(p.sourcePath), names)));
+  return offerStaleCsvCleanup(
+    ctx,
+    dir,
+    [...staleOwners.keys()],
+    (await orphanCsvsIn(ctx, dir)).filter(name => !protectedNames.has(name)),
+    mode,
+    async name => {
+      const owner = staleOwners.get(name);
+      return !owner || (await sourceMatches(ctx, owner));
+    }
+  );
+}
+
+/** Insert a blank line above the tables starting at the 1-based `lines`, where that makes a top-level table render. */
+export function csvTableBlankLineRepair(source: string, lines: readonly number[]): { text: string; lines: number[] } {
+  const rows = source.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  let changed = source;
+  const offsets = [0];
+  const repaired: number[] = [];
+  for (const row of rows) offsets.push(offsets[offsets.length - 1] + row.length);
+  for (const line of [...new Set(lines)].sort((a, b) => b - a)) {
+    const index = line - 1;
+    const row = rows[index];
+    const previous = rows[index - 1];
+    if (!row || !previous || /^[ \t>]/.test(row) || /^[ \t>]|^(?:[-+*]|\d+[.)])[ \t]/.test(previous)) continue;
+    const at = offsets[index];
+    if (isInFrontMatter(source, at)) continue;
+    changed = changed.slice(0, at) + (previous.endsWith('\r\n') ? '\r\n' : '\n') + changed.slice(at);
+    repaired.unshift(line);
+  }
+  return { text: changed, lines: repaired };
+}
+
+/**
+ * The 'Add blank lines and export again' button for the notes whose tables have no blank line above them, or
+ * undefined when none can be repaired. Each note is changed through processNote (one undo step in an open note)
+ * only while it still has the planned text, then exported again.
+ */
+function blankLineRepair(ctx: CsvCtx, plans: readonly NoteCsvPlan[]): ToastAction | undefined {
+  const { host } = ctx;
+  const repairs = plans
+    .filter(p => p.missingLines.length > 0)
+    .flatMap(plan => {
+      // processNote hands the transform the text without a BOM and with LF line ends.
+      const source = plan.source.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+      const { text, lines } = csvTableBlankLineRepair(source, plan.missingLines);
+      return lines.length ? [{ plan, source, text, lines: lines.map(line => `${plan.sourcePath}:${line}`) }] : [];
+    });
+  if (!repairs.length) return undefined;
+  const label = host.t('Add blank lines and export again');
+  const run = async (): Promise<void> => {
+    const approved = await host.confirm(
+      host.t('Add a blank line above each of these tables and export again?\n\n{0}', repairs.flatMap(r => r.lines).join('\n')),
+      { confirmLabel: label }
+    );
+    if (!approved) return;
+    const failed: string[] = [];
+    for (const { plan, source, text } of repairs) {
+      try {
+        const changed =
+          (await sourceMatches(ctx, plan)) &&
+          (await processNote(host.fs, plan.file, current => (current === source ? text : current)));
+        if (!changed) {
+          failed.push(plan.sourcePath);
+          continue;
+        }
+      } catch (error) {
+        console.error('[labnoteo] could not add blank lines:', plan.sourcePath, error);
+        failed.push(plan.sourcePath);
+        continue;
+      }
+      await exportTablesToCsv(ctx, plan.file);
+    }
+    if (failed.length) host.notify('warn', host.t('Could not save these notes. Their CSV files were kept: {0}.', failed.join(', ')));
+  };
+  return {
+    label,
+    run: () => {
+      run().catch(error => console.error('[labnoteo] blank line repair failed:', error));
+    },
+  };
 }
 
 function refuseInvalidMarkers(ctx: CsvCtx, plans: readonly NoteCsvPlan[]): boolean {
@@ -409,15 +572,13 @@ export async function exportTablesToCsv(ctx: CsvCtx, notePath: string): Promise<
   const plan = await planNoteCsvExport(ctx, notePath);
   if (refuseInvalidMarkers(ctx, [plan])) return;
   const skipped = skippedText(ctx, [plan]);
+  if (exportHeld(plan)) {
+    const repair = blankLineRepair(ctx, [plan]);
+    ctx.host.notify('warn', skipped, { ms: 10000, ...(repair ? { action: repair } : {}) });
+    return;
+  }
   if (plan.outputs.length === 0) {
-    const cleanup = await offerStaleCsvCleanup(
-      ctx,
-      plan.dir,
-      await staleCsvsOf(ctx, notePath, 0),
-      await orphanCsvsIn(ctx, plan.dir),
-      'one',
-      () => sourcesMatch(ctx, [plan])
-    );
+    const cleanup = await cleanupAfterExport(ctx, plan.dir, [plan], [plan], 'one');
     if (cleanup) ctx.refresh();
     ctx.host.notify('info', [ctx.host.t('No tables found in this note.'), skipped, cleanup].filter(Boolean).join(' '));
     return;
@@ -426,26 +587,28 @@ export async function exportTablesToCsv(ctx: CsvCtx, notePath: string): Promise<
     ctx.host.notify('info', ctx.host.t('No changes made.'));
     return;
   }
-  if (!(await sourcesMatch(ctx, [plan]))) {
+  if (!(await sourceMatches(ctx, plan))) {
     ctx.host.notify('info', ctx.host.t('The notes changed during export. Run the export again.'));
     return;
   }
+  if (!(await csvsMatch(ctx, plan))) {
+    ctx.host.notify('info', ctx.host.t('CSV files changed during export. Export again: {0}.', plan.sourcePath));
+    return;
+  }
   const result = await writeNoteCsvExport(ctx, plan);
-  const cleanup = await offerStaleCsvCleanup(
-    ctx,
-    plan.dir,
-    await staleCsvsOf(ctx, notePath, plan.outputs.length),
-    await orphanCsvsIn(ctx, plan.dir),
-    'one',
-    () => sourcesMatch(ctx, [plan])
-  );
+  const cleanup =
+    result.changed || result.failed.length || result.locked.length || result.notRenamed
+      ? ''
+      : await cleanupAfterExport(ctx, plan.dir, [plan], [plan], 'one');
   ctx.refresh();
   const paths = plan.outputs.map(o => o.path);
   showExportNotice(
     ctx,
     [
       lockedText(ctx, result.locked),
-      exportedText(ctx, result, plan.outputs.length),
+      writeFailureText(ctx, result),
+      result.changed ? ctx.host.t('Notes or CSV files changed during export. Export again: {0}.', plan.sourcePath) : '',
+      exportedText(ctx, result),
       renameText(ctx, result),
       savedIn(ctx, plan.dir, plan.outputs, result),
       skipped,
@@ -454,7 +617,7 @@ export async function exportTablesToCsv(ctx: CsvCtx, notePath: string): Promise<
       excelPathHint(ctx, paths),
       cleanup,
     ],
-    result.locked
+    result
   );
 }
 
@@ -475,54 +638,66 @@ export async function exportExperimentTablesToCsv(ctx: CsvCtx, dir: string): Pro
   for (const name of ordered) plans.push(await planNoteCsvExport(ctx, posix.join(dir, name)));
   const skipped = skippedText(ctx, plans);
   if (refuseInvalidMarkers(ctx, plans)) return;
-  const stillCurrent = async () =>
-    (await sourcesMatch(ctx, plans)) &&
-    (await host.fs.list(dir)).filter(n => n.toLowerCase().endsWith('.md')).sort().join('\n') === [...names].sort().join('\n');
-  const staleOf = async () =>
-    (await Promise.all(plans.map(p => staleCsvsOf(ctx, p.file, p.outputs.length)))).flat();
-  const cleanupAll = async () => {
-    if (!(await stillCurrent())) return host.t('The notes changed during export. CSV cleanup was skipped.');
-    return offerStaleCsvCleanup(ctx, dir, await staleOf(), await orphanCsvsIn(ctx, dir), 'many', stillCurrent);
-  };
+  const repair = blankLineRepair(ctx, plans);
+  const eligible = plans.filter(p => !exportHeld(p));
+  const noTables = eligible.filter(p => p.outputs.length === 0);
   const withTables = plans.filter(p => p.outputs.length > 0);
   if (withTables.length === 0) {
-    const cleanup = await cleanupAll();
+    const cleanup = eligible.length ? await cleanupAfterExport(ctx, dir, plans, noTables, 'many') : '';
     if (cleanup) ctx.refresh();
-    host.notify(
-      'info',
-      [host.t('No tables found in the notes of {0}.', posix.basename(dir)), skipped, cleanup].filter(Boolean).join(' ')
-    );
+    const text = [eligible.length ? host.t('No tables found in the notes of {0}.', posix.basename(dir)) : '', skipped, cleanup]
+      .filter(Boolean)
+      .join(' ');
+    if (repair) host.notify('warn', text, { ms: 15000, action: repair });
+    else host.notify('info', text);
     return;
   }
   if (!(await confirmOverwrites(ctx, withTables))) {
     host.notify('info', host.t('No changes made.'));
     return;
   }
-  const result: CsvWriteResult = { written: [], locked: [], renamed: [], notRenamed: 0 };
-  if (!(await stillCurrent())) {
-    host.notify('info', host.t('The notes changed during export. Run the export again.'));
-    return;
-  }
+  const result: CsvWriteResult = {
+    written: [],
+    locked: [],
+    renamed: [],
+    notRenamed: 0,
+    failed: [],
+    changed: false,
+    unchanged: 0,
+  };
+  const processed: NoteCsvPlan[] = [];
+  const cleanupPlans = [...noTables];
+  const changed: string[] = [];
   for (const plan of withTables) {
+    if (!(await sourceMatches(ctx, plan)) || !(await csvsMatch(ctx, plan))) {
+      changed.push(plan.sourcePath);
+      continue;
+    }
     const r = await writeNoteCsvExport(ctx, plan);
+    if (r.changed) changed.push(plan.sourcePath);
+    else processed.push(plan);
+    if (!r.changed && !r.failed.length && !r.locked.length && !r.notRenamed) cleanupPlans.push(plan);
     result.written.push(...r.written);
     result.locked.push(...r.locked);
     result.renamed.push(...r.renamed);
     result.notRenamed += r.notRenamed;
+    result.failed.push(...r.failed);
+    result.unchanged += r.unchanged;
   }
-  const cleanup = await cleanupAll();
+  const cleanup = cleanupPlans.length ? await cleanupAfterExport(ctx, dir, plans, cleanupPlans, 'many') : '';
   ctx.refresh();
-  const paths = withTables.flatMap(p => p.outputs.map(o => o.path));
-  const perNote = withTables.map(p => `${noteLabel(p.file)} ${p.outputs.length}`);
-  const withoutTables = plans.length - withTables.length;
-  const outputs = withTables.flatMap(p => p.outputs);
+  const paths = processed.flatMap(p => p.outputs.map(o => o.path));
+  const perNote = processed.map(p => `${noteLabel(p.file)} ${p.outputs.length}`);
+  const outputs = processed.flatMap(p => p.outputs);
   showExportNotice(
     ctx,
     [
       lockedText(ctx, result.locked),
-      exportedText(ctx, result, paths.length),
-      host.t('Tables per note: {0}.', listInline(ctx, perNote, 5)),
-      withoutTables > 0 ? host.t('{0} note(s) without tables were skipped.', String(withoutTables)) : '',
+      writeFailureText(ctx, result),
+      exportedText(ctx, result),
+      perNote.length ? host.t('Tables per note: {0}.', listInline(ctx, perNote, 5)) : '',
+      noTables.length ? host.t('{0} note(s) without tables were skipped.', String(noTables.length)) : '',
+      changed.length ? host.t('Notes or CSV files changed during export. Export again: {0}.', changed.join(', ')) : '',
       renameText(ctx, result),
       savedIn(ctx, dir, outputs, result),
       skipped,
@@ -531,7 +706,8 @@ export async function exportExperimentTablesToCsv(ctx: CsvCtx, dir: string): Pro
       excelPathHint(ctx, paths),
       cleanup,
     ],
-    result.locked
+    result,
+    repair
   );
 }
 

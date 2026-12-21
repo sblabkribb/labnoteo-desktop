@@ -55,6 +55,10 @@ const DEFERRED: Record<string, string> = {
   'open-user-guide': 'exports and automation',
   'renumber-workflows':
     'rename and links: must call queueSampleSourceRenames after the README hold is released (vendor tests/plugin/renumberWorkflows.test.ts "sample sources after renumbering", #149)',
+  // labnoteO 0.143.0 (commands.ts saveWorkflowPreset / loadWorkflowPreset, core lib/workflowPreset.ts)
+  'save-workflow-preset': 'workflow presets: store a workflow note as a preset in resources/workflow-presets.json',
+  'load-workflow-preset':
+    'workflow presets: create a workflow from a saved preset (createWorkflowFile with the preset steps, placeWorkflowPresetSteps)',
 };
 
 /** 플러그인 소스에서 `id: '<id>'` 로 등록하는 명령 id(중복 없이). */

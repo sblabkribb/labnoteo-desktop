@@ -1,18 +1,20 @@
-// Ported from app/vendor/labnoteo/src/commands.ts:143-331 sha256:684fab5bd496e1ac
-// Ported from app/vendor/labnoteo/src/commands.ts:504-539 sha256:bb9a0f969e8e60fc
-// labnoteO 0.140.2, Apache-2.0.
+// Ported from app/vendor/labnoteo/src/commands.ts:147-341 sha256:a1723732234711de
+// Ported from app/vendor/labnoteo/src/commands.ts:514-549 sha256:bb9a0f969e8e60fc
+// labnoteO 0.143.0, Apache-2.0.
 // Changes: resolveLabnoteDir(app, host) async -> resolveLabnoteDir(host, activePath) sync and exported; `app.workspace.getActiveFile()?.path` -> the `active` parameter.
 // Changes: experimentFolderNames takes `Pick<LabnoteHost, 'fs'>` instead of `LabnoteHost`.
 // Changes: warnIfWindowsPathTooLong(app, host, path) -> warnIfWindowsPathTooLong(host, vaultRoot, path), exported, host narrowed to notify and t.
 // Changes: windowsPathsOver(app, ...) -> windowsPathsOver(vaultRoot, ...): the base path is the vault root the app opened; no `Platform.isWin` check (the app is Windows only).
 // Changes: README is imported from ../paths; the imports below replace the top of commands.ts.
 // Changes: experimentReadmes reads front matter through frontMatterText, which strips a leading UTF-8 BOM as well as CRLF.
+// Changes: 0.143.0: experimentTitleHint warns when the title gives the same folder name as an existing experiment apart from the number (core experimentFolderName, compared without case), taken as is. Upstream 0.143.0 changes elsewhere in commands.ts that are not in these ranges: changeExperimentStatusCommand's 'Experiment status kept: {0}.' notice is in commands/experiment.ts; the workflow presets (saveWorkflowPreset / loadWorkflowPreset, createWorkflowFile's preset) are deferred (commandInventory); trashTableCsvs / offerTableCsvCleanupOnDelete are in port/tableCsvFiles.ts.
 
 import type { LabnoteHost, PromptHint } from '@labnoteo/core';
 import { parseFrontMatterYaml } from '@labnoteo/core';
 import * as posix from '@labnoteo/core/posix';
 import {
   diagnoseExperimentPath,
+  experimentFolderName,
   experimentTitleBudget,
   experimentTitleLength,
   retryOfLinkpath,
@@ -201,6 +203,17 @@ export function experimentTitleHint(
         text: host.t(
           'The experiment {0} already has this title. Record in that experiment, or give this one another title.',
           posix.basename(twin)
+        ),
+        warn: true,
+      };
+    }
+    const suffix = experimentFolderName('000', value.trim()).slice(4).toLowerCase();
+    const collision = existing.find((e) => posix.basename(e.folder).replace(/^\d+_/, '').toLowerCase() === suffix);
+    if (suffix && collision) {
+      return {
+        text: host.t(
+          'This title produces the same folder name as {0} apart from the number. Change the start of the title to distinguish them.',
+          posix.basename(collision.folder)
         ),
         warn: true,
       };

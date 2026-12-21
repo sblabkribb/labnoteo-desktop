@@ -183,10 +183,15 @@ describe('exportTablesToCsv (one note)', () => {
     expect(msg.indexOf('Could not write')).toBeLessThan(msg.indexOf('Exported 1 CSV file(s).'));
   });
 
-  it('a write error that is not a lock still throws', async () => {
-    const { th } = setup({ [NOTE]: note([['a'], ['1']]) });
+  it('names a CSV with a write error and continues exporting the other tables', async () => {
+    const { th, calls } = setup({ [NOTE]: note([['a'], ['1']], [['b'], ['2']]) });
     th.vault.failNext('vault_write', 'io');
-    await expect(exportTablesToCsv(th.ctx, NOTE)).rejects.toMatchObject({ kind: 'io' });
+    await exportTablesToCsv(th.ctx, NOTE);
+    expect(th.vault.files()[csvOf(1)]).toBeUndefined();
+    expect(th.vault.files()[csvOf(2)]).toBe(`${BOM}b\n2\n`);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].kind).toBe('warn');
+    expect(calls[0].message).toContain('Could not write these CSV files: 001_X.labnote_table1.csv.');
   });
 
   it('guards a formula cell and names the column Excel would change', async () => {
@@ -213,13 +218,18 @@ describe('exportTablesToCsv (one note)', () => {
   });
 
   it('does not export a table with no blank line above it', async () => {
+    const previousCsv = `${BOM}a\nold\n`;
     const { th, calls, writes } = setup({
       [NOTE]: `# X\ntext\n${table([['a'], ['1']])}\n`,
+      [csvOf(1)]: previousCsv,
     });
     await exportTablesToCsv(th.ctx, NOTE);
     expect(writes()).toEqual([]);
-    expect(calls[0].message).toContain('No tables found in this note.');
+    expect(th.vault.files()[csvOf(1)]).toBe(previousCsv);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].kind).toBe('warn');
     expect(calls[0].message).toContain('1 table(s) were not exported: with no blank line above');
+    expect(calls[0].message).toContain(`CSV files for these notes were kept: ${NOTE}:3.`);
   });
 
   it('reads the open buffer, unsaved edits included (A-R1)', async () => {

@@ -546,8 +546,9 @@ describe('pickCatalogReference', () => {
   it('creates a Local sample with the typed text as alias when confirmed', async () => {
     const th = host(SAMPLE_VAULT);
     th.answer.confirm(true);
-    th.answer.prompt((o) => o.value, '', '');
+    th.answer.prompt((o) => o.value, '', '', '');
     const ref = await pickCatalogReference(createSampleEnv(th.ctx), { type: 'Labware', docPath: NOTE, initialQuery: 'tips' });
+    expect(th.asked.prompt.at(-1)?.title).toBe('Enter CAT No (optional)');
     expect(ref).toMatch(/^Labware-\d+;tips$/);
     expect(Object.keys(json(th, `${LOCAL}/Labware.json`))).toHaveLength(1);
   });
