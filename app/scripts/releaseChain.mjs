@@ -4,7 +4,7 @@
 //   node app/scripts/releaseChain.mjs bump       패치 번호를 올려 파일에 쓰고 `new=<v>` 를 찍는다
 //   node app/scripts/releaseChain.mjs set <v>    <v>(x.y.z) 로 맞춰 쓰고 `new=<v>` 를 찍는다
 //   node app/scripts/releaseChain.mjs pubkey-check        tauri.conf.json 의 업데이트 공개키가 자리표시자면 exit 1
-//   node app/scripts/releaseChain.mjs keyid-match <sig>   .sig 의 키 id 가 커밋된 공개키의 키 id 와 다르면 exit 1
+//   node app/scripts/releaseChain.mjs keyid-match <sig>   .sig 의 키 id 가 설치된 앱이 믿는 키 id(커밋된 공개키, Workbench 로 넘길 때는 labnoteO 키)와 다르면 exit 1
 //   node app/scripts/releaseChain.mjs decide              READY, NEWEST_TAG, CORE_AT_MAIN, CORE_AT_TAG, TAG_RELEASED
 //                                                         환경변수로 정해 action=/tag=/reason= 줄을 찍는다($GITHUB_OUTPUT 용)
 //   node app/scripts/releaseChain.mjs release-state <tag> stdin 의 `gh release view <tag> --json isDraft,assets` JSON 으로
@@ -195,6 +195,17 @@ export function keyIdFromSig(sigB64) {
   return minisignKeyId(sigB64, 'signature', ['ED', 'Ed'], 2 + 8 + 64);
 }
 
+/**
+ * Biofoundry Workbench 로 넘기는 릴리스(0.2.8~): 커밋된 공개키는 Workbench 의 키(다음 업데이트를 검증할 키)지만,
+ * 이 릴리스 자체는 설치된 labnoteO 가 믿는 labnoteO 키로 서명해야 받아들여진다. 이 짝일 때만 그렇게 본다.
+ */
+export const HANDOVER = { trustedKeyId: '51A10282E1748979', signingKeyId: '74F53B1E9A8F2CF5' };
+
+/** 커밋된 공개키의 키 id 일 때, 릴리스에 서명해야 하는 키 id. */
+export function requiredSigningKeyId(pubKeyId) {
+  return pubKeyId === HANDOVER.trustedKeyId ? HANDOVER.signingKeyId : pubKeyId;
+}
+
 /** 자리표시자 공개키인가. 공개키 모양이 아니면 던진다(호출 쪽이 실패로 다룬다). */
 export function isPlaceholderPubkey(pubkeyB64) {
   return keyIdFromPubkey(pubkeyB64) === PLACEHOLDER_KEY_ID;
@@ -335,14 +346,16 @@ function main(argv) {
   }
   if (cmd === 'keyid-match' && argv.length === 2) {
     const pubId = keyIdFromPubkey(committedPubkey());
+    const needId = requiredSigningKeyId(pubId);
     const sigId = keyIdFromSig(readFileSync(arg, 'utf8'));
-    if (sigId !== pubId) {
+    if (sigId !== needId) {
       throw new Error(
-        `TAURI_SIGNING_PRIVATE_KEY signs with key id ${sigId} but ${CONF} trusts key id ${pubId}; ` +
-          'installed apps would reject this release',
+        `TAURI_SIGNING_PRIVATE_KEY signs with key id ${sigId} but installed apps trust key id ${needId}` +
+          (needId === pubId ? ` (${CONF})` : ` (the labnoteO key; ${CONF} names Workbench's key ${pubId} for the next update)`) +
+          '; installed apps would reject this release',
       );
     }
-    console.log(`keyid=${pubId}`);
+    console.log(`keyid=${needId}`);
     return 0;
   }
   if (cmd === 'decide' && argv.length === 1) {

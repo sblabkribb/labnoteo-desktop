@@ -60,7 +60,7 @@ describe('App: 왼쪽 아래 업데이트 버튼', () => {
     expect(notices.querySelector('aside')).toBeNull();
     expect(within(notices as HTMLElement).queryByRole('button')).toBeNull();
     const footer = document.querySelector('footer.statusbar')!;
-    const pill = within(footer as HTMLElement).getByRole('button', { name: '업데이트' });
+    const pill = within(footer as HTMLElement).getByRole('button', { name: 'Workbench로 옮기기' });
     const firstGroup = footer.querySelector('.statusbar-group')!;
     expect(firstGroup.firstElementChild).toBe(pill);
     expect(currentToasts().filter((x) => x.message.includes('0.9.0'))).toHaveLength(1);
@@ -70,7 +70,7 @@ describe('App: 왼쪽 아래 업데이트 버튼', () => {
     const u = await openReady();
     const bad = { busy: () => false, flush: vi.fn(async () => false) } as unknown as EditorHandle;
     const off = registerOpenNote('dirty.labnote.md', bad);
-    await userEvent.click(screen.getByRole('button', { name: '업데이트' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Workbench로 옮기기' }));
     await vi.waitFor(() => expect(currentToasts().some((x) => x.message.startsWith('저장하지 못한 노트가 있어요'))).toBe(true));
     expect(bad.flush).toHaveBeenCalled();
     expect(u.install).not.toHaveBeenCalled();
@@ -81,12 +81,12 @@ describe('App: 왼쪽 아래 업데이트 버튼', () => {
   it('샘플 동기화 저장이 throw 하면 설치하지 않고, 모두 저장되면 설치한다', async () => {
     const u = await openReady();
     const spy = vi.spyOn(samplesSync, 'flush').mockRejectedValueOnce(new Error('sync'));
-    await userEvent.click(screen.getByRole('button', { name: '업데이트' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Workbench로 옮기기' }));
     await vi.waitFor(() => expect(updateState().kind).toBe('ready'));
     await vi.waitFor(() => expect(currentToasts().some((x) => x.message.startsWith('저장하지 못한'))).toBe(true));
     expect(u.install).not.toHaveBeenCalled();
     spy.mockResolvedValue(undefined);
-    await userEvent.click(screen.getByRole('button', { name: '업데이트' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Workbench로 옮기기' }));
     await vi.waitFor(() => expect(u.install).toHaveBeenCalledTimes(1));
   });
 });

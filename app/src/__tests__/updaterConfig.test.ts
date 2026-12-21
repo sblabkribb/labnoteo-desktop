@@ -50,3 +50,18 @@ describe('updater config', () => {
     expect(Object.keys(c).filter((k) => k !== '$schema').sort()).toEqual(['identifier', 'plugins']);
   });
 });
+
+describe('hand-over to Biofoundry Workbench', () => {
+  it('the release config reads Workbench\'s latest.json and trusts Workbench\'s key for the next update', async () => {
+    const { HANDOVER, keyIdFromPubkey } = await import('../../scripts/releaseChain.mjs');
+    const u = updaterOf(json('src-tauri/tauri.conf.json'));
+    expect(u.endpoints).toEqual(['https://github.com/sblabkribb/biofoundry-workbench/releases/latest/download/latest.json']);
+    expect(keyIdFromPubkey(u.pubkey as string)).toBe(HANDOVER.trustedKeyId);
+  });
+
+  it('the updater accepts Workbench\'s lower versions only through bridge::offer', () => {
+    const lib = read('src-tauri/src/lib.rs');
+    expect(lib).toContain('.default_version_comparator(');
+    expect(lib).toContain('bridge::offer(');
+  });
+});

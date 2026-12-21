@@ -180,6 +180,13 @@ fn ipc_argument_names_match_the_typescript_side() {
     assert!(stored.get("junk").is_none(), "{stored}");
     assert_eq!(ok("ui_prefs_read", args("ui_prefs_read", vec![])), stored);
     assert!(dir.join("config").join("ui.json").is_file());
+    // The Workbench hand-off: only the allowed browser-storage keys reach ui-handoff.json.
+    assert_eq!(
+        ok("ui_handoff_write", args("ui_handoff_write", vec![json!({"labnoteo.theme": "dark", "labnoteo.update.toasted": "0.2.8"})])),
+        Value::Null
+    );
+    let handoff: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config").join("ui-handoff.json")).unwrap()).unwrap();
+    assert_eq!(handoff, json!({"version": 1, "entries": {"labnoteo.theme": "dark"}}));
     // Integration keys need the open vault's settings to name their origin.
     assert_eq!(call("secret_status", args("secret_status", vec![])).unwrap_err()["kind"], "notConfigured");
     assert_eq!(

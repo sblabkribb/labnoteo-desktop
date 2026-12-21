@@ -18,6 +18,7 @@ import * as mcp from '../../labnote/mcp/mcpIpc';
 import { readClipboardLink } from '../../partbank/clipboardIpc';
 import { partbankRead } from '../../labservices/ipc';
 import { DEFAULT_PREFS, readUiPrefs, writeUiPrefs } from '../../ui/layoutStore';
+import { writeUiHandoff } from '../../update/handoff';
 import { skillInstall, skillSaveAs, skillStatus } from '../../labnote/skill/skillIpc';
 import { scholarIpcFor } from '../../integrations/scholar/ipc';
 import * as history from '../../assistant/history';
@@ -202,6 +203,7 @@ describe('IPC 인자 이름 계약', () => {
     await readClipboardLink(r.invoke);
     expect(await readUiPrefs(r.invoke)).toEqual(DEFAULT_PREFS);
     await writeUiPrefs({ ...DEFAULT_PREFS }, r.invoke);
+    await writeUiHandoff({ length: 0, key: () => null, getItem: () => null } as unknown as Storage, r.invoke);
     // SKILL.md 설치: 내용이나 경로는 보내지 않는다
     await skillStatus(r.invoke);
     await skillInstall(false, r.invoke);

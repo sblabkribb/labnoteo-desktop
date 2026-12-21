@@ -228,7 +228,7 @@ describe('Check for updates (palette)', () => {
     const { ctx, notify } = ctxWithNotify();
     await cmd().run(ctx);
     expect(checkMock).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith('info', "새 버전 0.2.0을 받았어요. 왼쪽 아래 '업데이트'를 누르면 적용돼요.");
+    expect(notify).toHaveBeenCalledWith('info', "labnoteO Desktop은 Biofoundry Workbench로 이어집니다. Workbench 0.2.0을 받았어요. 왼쪽 아래 'Workbench로 옮기기'를 누르면 설치되고, 설정과 로그인도 함께 옮겨져요.");
     expect(update.download).toHaveBeenCalledTimes(1);
     expect(update.install).not.toHaveBeenCalled();
     stop();

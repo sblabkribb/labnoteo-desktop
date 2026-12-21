@@ -26,8 +26,8 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc0RjUzQjFFOUE4RjJDRjUKUldUMUxJK2FIanYxZEZBQkovTTU3UXRXMHFCUVBId0VHdmpHYTFQeWtNVFhkQ0wvV1JiWTVaNngK",
-      "endpoints": ["https://github.com/sblabkribb/labnoteo-desktop/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDUxQTEwMjgyRTE3NDg5NzkKUldSNWlYVGhnZ0toVVY2VVd5eVdvUEtXU2pja0tFWVpKK1hSY2ZGNTdXaGNBak9KamljWmtxc1oK",
+      "endpoints": ["https://github.com/sblabkribb/biofoundry-workbench/releases/latest/download/latest.json"],
       "windows": { "installMode": "passive" }
     }
   }

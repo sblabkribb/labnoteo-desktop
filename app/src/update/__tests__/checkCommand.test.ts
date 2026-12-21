@@ -38,18 +38,18 @@ describe('업데이트 확인 명령', () => {
   it('받는 중이면 이미 받고 있다고 알린다 (ko, en)', async () => {
     setLang('ko');
     let notify = await run({ kind: 'downloading', version: '0.2.0', received: 1 });
-    expect(notify).toHaveBeenCalledWith('info', '새 버전 0.2.0을 이미 받고 있어요.');
+    expect(notify).toHaveBeenCalledWith('info', 'Biofoundry Workbench 0.2.0을 이미 받고 있어요.');
     setLang('en');
     notify = await run({ kind: 'downloading', version: '0.2.0', received: 1, total: 9 });
-    expect(notify).toHaveBeenCalledWith('info', 'Version 0.2.0 is already being downloaded.');
+    expect(notify).toHaveBeenCalledWith('info', 'Biofoundry Workbench 0.2.0 is already being downloaded.');
   });
 
   it('다 받았으면 왼쪽 아래 업데이트를 누르라고 알린다 (ko, en)', async () => {
     setLang('ko');
     let notify = await run({ kind: 'ready', version: '0.2.0' });
-    expect(notify).toHaveBeenCalledWith('info', "새 버전 0.2.0을 받았어요. 왼쪽 아래 '업데이트'를 누르면 적용돼요.");
+    expect(notify).toHaveBeenCalledWith('info', "labnoteO Desktop은 Biofoundry Workbench로 이어집니다. Workbench 0.2.0을 받았어요. 왼쪽 아래 'Workbench로 옮기기'를 누르면 설치되고, 설정과 로그인도 함께 옮겨져요.");
     setLang('en');
     notify = await run({ kind: 'ready', version: '0.2.0' });
-    expect(notify).toHaveBeenCalledWith('info', 'Version 0.2.0 is ready. Click "Update" at the bottom left to install it.');
+    expect(notify).toHaveBeenCalledWith('info', 'labnoteO Desktop continues as Biofoundry Workbench. Workbench 0.2.0 is ready. Click "Move to Workbench" at the bottom left to install it; your settings and sign-ins come along.');
   });
 });

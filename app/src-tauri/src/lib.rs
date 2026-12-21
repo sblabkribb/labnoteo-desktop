@@ -1,6 +1,7 @@
 use tauri::Manager;
 
 pub mod assistant;
+pub mod bridge;
 pub mod gitsync;
 pub mod index;
 pub mod mcp;
@@ -58,6 +59,7 @@ macro_rules! register_commands {
             $crate::vault::settings::settings_import_llm_key,
             $crate::ui_prefs::ui_prefs_read,
             $crate::ui_prefs::ui_prefs_write,
+            $crate::bridge::ui_handoff_write,
             $crate::index::index_rebuild,
             $crate::index::index_upsert,
             $crate::index::index_remove,
@@ -224,9 +226,19 @@ pub fn run() {
     // here; a release build has no such feature and never reads the variable.
     #[cfg(feature = "e2e-fakes")]
     let _ = net::fetch_page::app_policy();
+    let context = tauri::generate_context!();
+    // From 0.2.8 updates come from Biofoundry Workbench, whose versions are lower (bridge.rs).
+    let workbench_id = bridge::workbench_id_for(&context.config().identifier);
     register_commands!(tauri::Builder::default())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(
+            tauri_plugin_updater::Builder::new()
+                .default_version_comparator(move |current, remote| {
+                    let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+                    bridge::offer(&current.to_string(), &remote.version.to_string(), bridge::workbench_ran(local.as_deref(), workbench_id))
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
         .manage(vault::VaultState::default())
@@ -320,7 +332,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building labnoteO")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {

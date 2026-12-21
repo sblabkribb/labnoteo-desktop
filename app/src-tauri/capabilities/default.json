@@ -123,6 +123,7 @@
     "allow-slack-download",
     "allow-ui-prefs-read",
     "allow-ui-prefs-write",
+    "allow-ui-handoff-write",
     "allow-vault-create",
     "allow-vault-created-times",
     "allow-vault-current",

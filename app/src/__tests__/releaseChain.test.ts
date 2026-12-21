@@ -11,7 +11,9 @@ import {
   bumpPatch,
   decideRelease,
   isPlaceholderPubkey,
+  HANDOVER,
   keyIdFromPubkey,
+  requiredSigningKeyId,
   keyIdFromSig,
   readVersions,
   releaseState,
@@ -329,6 +331,15 @@ describe('keyIdFromPubkey / isPlaceholderPubkey', () => {
   });
 });
 
+describe('requiredSigningKeyId', () => {
+  it('is the pubkey key id itself, except for Workbench\'s key while handing over (then the labnoteO key)', () => {
+    expect(requiredSigningKeyId('0123456789ABCDEF')).toBe('0123456789ABCDEF');
+    expect(requiredSigningKeyId(HANDOVER.signingKeyId)).toBe(HANDOVER.signingKeyId);
+    expect(requiredSigningKeyId(HANDOVER.trustedKeyId)).toBe(HANDOVER.signingKeyId);
+    expect(HANDOVER.trustedKeyId).not.toBe(HANDOVER.signingKeyId);
+  });
+});
+
 describe('keyIdFromSig', () => {
   it('reads the key id from a constructed tauri .sig (prehashed ED and legacy Ed)', () => {
     expect(keyIdFromSig(makeSig('34DA7BEFDD46DB75'))).toBe('34DA7BEFDD46DB75');
@@ -462,12 +473,13 @@ describe('CLI — signing and decision', () => {
     });
     afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
-    it('exits 0 when the signature key id equals the committed pubkey key id', () => {
+    const need = requiredSigningKeyId(keyIdFromPubkey(committedPubkey));
+    it('exits 0 when the signature key id is the one installed apps trust', () => {
       const f = join(tmp, 'same.sig');
-      writeFileSync(f, makeSig(keyIdFromPubkey(committedPubkey)));
+      writeFileSync(f, makeSig(need));
       const r = cli(['keyid-match', f]);
       expect(r.status).toBe(0);
-      expect(r.stdout).toContain(keyIdFromPubkey(committedPubkey));
+      expect(r.stdout).toContain(need);
     });
     it('exits 1 naming both ids on a mismatch', () => {
       const f = join(tmp, 'other.sig');
@@ -476,7 +488,15 @@ describe('CLI — signing and decision', () => {
       expect(r.status).toBe(1);
       expect(r.stderr).toContain('::error::');
       expect(r.stderr).toContain('0123456789ABCDEF');
-      expect(r.stderr).toContain(keyIdFromPubkey(committedPubkey));
+      expect(r.stderr).toContain(need);
+    });
+    it('while handing over to Workbench, refuses a release signed with Workbench\'s own key', () => {
+      expect(keyIdFromPubkey(committedPubkey)).toBe(HANDOVER.trustedKeyId);
+      const f = join(tmp, 'workbench.sig');
+      writeFileSync(f, makeSig(HANDOVER.trustedKeyId));
+      const r = cli(['keyid-match', f]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(HANDOVER.signingKeyId);
     });
     it('exits non-zero on a missing, unreadable or malformed signature file', () => {
       expect(cli(['keyid-match', join(tmp, 'missing.sig')]).status).toBe(1);

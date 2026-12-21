@@ -1,5 +1,6 @@
 import { check as pluginCheck } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
+import { writeUiHandoff } from './handoff';
 
 /**
  * 새 버전 확인과 조용한 내려받기 (B-R8, spec §3.2). 시작할 때, 그 뒤 6시간마다, 마지막 확인이 1시간 넘게
@@ -41,6 +42,8 @@ export interface UpdateDeps {
   clearTimeout: typeof clearTimeout;
   /** 설치 뒤 다시 켠다. Windows 에서는 설치 프로그램이 앱을 끝내므로 닿지 않는다. */
   restart: () => Promise<void>;
+  /** Workbench 로 넘길 브라우저 저장소 설정을 적는다(handoff.ts). 켤 때와 설치 직전. throw 하지 않는다. */
+  handoff: () => Promise<void>;
 }
 
 export const CHECK_EVERY_MS = 6 * 3600_000;
@@ -74,6 +77,7 @@ function defaultDeps(): UpdateDeps {
     setTimeout: ((fn: () => void, ms?: number) => setTimeout(fn, ms)) as typeof setTimeout,
     clearTimeout: ((id: ReturnType<typeof setTimeout>) => clearTimeout(id)) as typeof clearTimeout,
     restart: () => relaunch(),
+    handoff: () => writeUiHandoff(),
   };
 }
 
@@ -254,6 +258,7 @@ export function startUpdateChecks(over: Partial<UpdateDeps> = {}): () => void {
   deps = { ...defaultDeps(), ...over };
   const d = deps;
   running = true;
+  void d.handoff().catch(() => undefined);
   void runCheck(false);
   const timer = d.setInterval(() => void runCheck(false), CHECK_EVERY_MS);
   const onBack = () => {
@@ -320,6 +325,8 @@ export async function installUpdate(flushAll: () => Promise<boolean>): Promise<v
     setState({ kind: 'ready', version });
     return;
   }
+  // 노트를 저장한 뒤, Workbench 가 가져갈 설정을 마지막으로 적는다.
+  await deps.handoff().catch(() => undefined);
   try {
     await u.install();
     await deps.restart();

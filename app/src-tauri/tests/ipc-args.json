@@ -33,6 +33,7 @@
   "settings_import_llm_key": [],
   "ui_prefs_read": [],
   "ui_prefs_write": ["prefs"],
+  "ui_handoff_write": ["entries"],
   "index_rebuild": [],
   "index_upsert": ["path"],
   "index_remove": ["path"],

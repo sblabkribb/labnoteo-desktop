@@ -127,6 +127,7 @@ slack_call
 slack_download
 ui_prefs_read
 ui_prefs_write
+ui_handoff_write
 vault_create
 vault_created_times
 vault_current

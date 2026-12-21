@@ -24,6 +24,12 @@ export const PLACEHOLDER_KEY_ID: 'F52F0A1D2C0B789E';
 /** `plugins.updater.pubkey` (base64 of minisign text) -> key id, 16 upper-hex chars; throws if malformed. */
 export function keyIdFromPubkey(pubkeyB64: string): string;
 
+/** The hand-over to Biofoundry Workbench: the committed pubkey is Workbench's key (trusted for the next update), and the release itself is signed with the labnoteO key installed apps trust. */
+export const HANDOVER: { trustedKeyId: string; signingKeyId: string };
+
+/** The key id a release must be signed with, given the committed pubkey's key id. */
+export function requiredSigningKeyId(pubKeyId: string): string;
+
 /** A tauri `.sig` (base64 of minisign signature text) -> key id; throws if malformed. */
 export function keyIdFromSig(sigB64: string): string;
 

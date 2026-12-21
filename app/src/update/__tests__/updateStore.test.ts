@@ -410,6 +410,30 @@ describe('설치 (installUpdate)', () => {
     return restart;
   }
 
+  it('Workbench 로 넘길 설정을 켤 때 한 번, 그리고 노트를 저장한 뒤 설치 직전에 다시 적는다', async () => {
+    const u = upd('0.2.0');
+    const order: string[] = [];
+    const handoff = vi.fn(async () => void order.push('handoff'));
+    u.install.mockImplementation(async () => void order.push('install'));
+    stop = startUpdateChecks({ check: async () => u, now: () => Date.now(), restart: vi.fn(async () => {}), handoff });
+    await flush();
+    expect(handoff).toHaveBeenCalledTimes(1);
+    await installUpdate(async () => {
+      order.push('save');
+      return true;
+    });
+    expect(order).toEqual(['handoff', 'save', 'handoff', 'install']);
+  });
+
+  it('설정을 적지 못해도 설치한다', async () => {
+    const u = upd('0.2.0');
+    const handoff = vi.fn(async () => Promise.reject(new Error('x')));
+    stop = startUpdateChecks({ check: async () => u, now: () => Date.now(), restart: vi.fn(async () => {}), handoff });
+    await flush();
+    await installUpdate(async () => true);
+    expect(u.install).toHaveBeenCalledTimes(1);
+  });
+
   it('저장이 false 면 ready 로 돌아가고 설치하지 않는다', async () => {
     const u = upd('0.2.0');
     const restart = await readyWith(u);
