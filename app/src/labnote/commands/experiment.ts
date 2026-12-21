@@ -232,7 +232,12 @@ export async function changeExperimentStatus(ctx: CommandContext, experimentDir?
       ...(current && isValidStatus(current) && { selected: current }),
     },
   );
-  if (!chosen || chosen === current) return;
+  if (!chosen) return;
+  // Picking the status it already has says so instead of closing silently (labnoteO 0.143.0).
+  if (chosen === current) {
+    host.notify('info', host.t('Experiment status kept: {0}.', current));
+    return;
+  }
 
   const changes: Record<string, unknown> = { status: chosen };
   let cleared = false;

@@ -1,8 +1,9 @@
-// Ported from app/vendor/labnoteo/src/scan/scanPipeline.ts:1-415 sha256:54dbf94538dccfa7
-// Ported from app/vendor/labnoteo/src/scan/scanPipeline.ts:417-526 sha256:649be387e5102e22
-// labnoteO 0.142.0, Apache-2.0.
+// Ported from app/vendor/labnoteo/src/scan/scanPipeline.ts:1-419 sha256:dc9c39fed5d45206
+// Ported from app/vendor/labnoteo/src/scan/scanPipeline.ts:421-530 sha256:649be387e5102e22
+// labnoteO 0.143.0, Apache-2.0.
 // Changes: PipelineDeps drops the Obsidian App and takes noteIds (NoteIdService over the note-ID index), fs (the
 // Changes: 0.142.0 (#576): a photo filed without a page (page NO_PAGE = 0, core scanPayload hasPage) is never taken for an earlier scan of a printed page and never one for it; its caption says 'No page · …' instead of Printout 1/1; previousImages(result) lists the earlier scans' images (as vault paths) for the question before removePrevious trashes them.
+// Changes: 0.143.0: an input whose image cannot be decoded (ScanImageDecodeError from port/scanDecode.ts loadBitmap) is recorded with 'This image could not be opened. Transfer the original file again or take a new photo.' instead of the raw error text; the translator is this.deps.t (the plugin's deps.host.t).
 // editor-aware AppFs: read, trash), processNote(path, fn) (refuses a composing or busy open note with NoteBusyError),
 // images (ImageStoreDeps: vault_exists, vault_read_image, scan_write_image, LinkIndex.backlinks), listImages
 // (vault_list_images) and an optional ready() awaited before a run (the note-ID index's first build);
@@ -48,6 +49,7 @@ import { NetError } from '../../integrations/netIpc';
 import type { NoteRef } from '../barcode/noteIdIndex';
 import { NoteBusyError } from '../noteErrors';
 import type { NoteIdService } from './noteIdService';
+import { ScanImageDecodeError } from './scanDecode';
 import {
   SCANS_SUBFOLDER,
   UNMATCHED_FOLDER,
@@ -294,7 +296,10 @@ export class ScanPipeline {
       } catch (err) {
         if (isCancelled(err)) throw err;
         console.error('[labnoteo] scan failed:', input.name, err);
-        results.push({ source: input.name, status: 'error', message: err instanceof Error ? err.message : String(err) });
+        const message = err instanceof ScanImageDecodeError
+          ? this.deps.t('This image could not be opened. Transfer the original file again or take a new photo.')
+          : err instanceof Error ? err.message : String(err);
+        results.push({ source: input.name, status: 'error', message });
       }
       for (let i = first; i < results.length; i++) results[i].input = input.name;
     }

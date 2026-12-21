@@ -1,7 +1,8 @@
-// Ported from app/vendor/labnoteo/src/sampleActions.ts:433-956 sha256:643823520ca7c3ac
-// labnoteO 0.142.0, Apache-2.0.
+// Ported from app/vendor/labnoteo/src/sampleActions.ts:454-984 sha256:057e1614504f0ee2
+// labnoteO 0.143.0, Apache-2.0.
 // Changes: App/LabnotePlugin → SampleEnv (D5); Notice → host.notify; modals → host dialogs. In detail: plugin.t → env.t; new Notice(m[, ms]) → env.host.notify('info' | 'warn', m) without the duration (warn for the refused folder, the alias twins and the discarded notices); promptModal/pickModal/confirmModal(app, …, label) → env.host.prompt/pick/confirm(…, { confirmLabel: label }); pickModal's initialQuery is dropped because the app's pick dialog has no initial query (it still pre-fills the create fallback); plugin.fs → env.fs; plugin.settings.globalSampleFolder → env.globalFolder(); plugin.settings.customSampleTypes → env.settings().customSampleTypes; plugin.refreshSampleViews() → env.changed([written registry]); an unreadable (conflicted) target registry is refused with RegistryUnreadableError before the first prompt; validateAlias/validateDescription/loadCatalogSamples take env. confirmAliasClash, confirmLocationClash, aliasSiblingLabel, globalSamplesWithAlias and findRegisteredSample are exported for the edit and move ports. The 0.140.2 alias naming of the slot question (#553) is taken as is; confirmLocationClash's alias stays optional (the edit port passes it too), and a saved sample without one is named by its ID.
 // Changes: 0.142.0 (#572): promptFreeLocation is new (exported for the edit port): the storage location is asked again while it names a taken slot and the user declines to save it anyway, instead of dropping everything typed; when the user gives up after declining, a notice says what was not created and what had been entered ('{0} was not created. You had entered: {1}'). confirmLocationClash's question has the cancel button 'Change location' and focuses it (host.confirm opts cancelLabel and focusCancel, added to the app host's confirm: ConfirmDialog.tsx).
+// Changes: 0.143.0: a Reagent or Labware sample asks 'Enter CAT No (optional)' after the location (promptModal → env.host.prompt, pre-filled with the stored catalogNumber); cancelling it creates nothing; a blank answer stores none (a merge keeps the stored one).
 import type { PickItem } from '@labnoteo/core';
 import { invalidVaultFolderReason } from '@labnoteo/core/lib/regexUtils';
 import {
@@ -248,6 +249,12 @@ export async function createSampleInteractive(
     return undefined;
   }
   const location = placed.location;
+  let catalogNumber: string | undefined;
+  if (type === 'Reagent' || type === 'Labware') {
+    const entered = await env.host.prompt({ title: env.t('Enter CAT No (optional)'), value: existing?.record.catalogNumber ?? '' });
+    if (entered === undefined) return undefined;
+    catalogNumber = entered.trim() || undefined;
+  }
 
   if (existing) {
     // A blank field keeps the stored value, as in the note sync (#73); clearing
@@ -256,6 +263,7 @@ export async function createSampleInteractive(
       alias: alias ?? undefined,
       description: description ?? undefined,
       location: location ?? undefined,
+      catalogNumber,
     });
     env.changed(registryOf(existing.folder, type));
     const merged = (await loadSamplesByType(env.fs, existing.folder, type))[id];
@@ -298,7 +306,7 @@ export async function createSampleInteractive(
 
   // `sources` is omitted so the record keeps whatever documents already
   // reference it; a tree-created sample legitimately starts with none.
-  await upsertSampleRecord(env.fs, folder, type, id, { alias, description, location });
+  await upsertSampleRecord(env.fs, folder, type, id, { alias, description, location, catalogNumber });
   env.changed(registryOf(folder, type));
   // A vault-root note's "local" folder is the global one (#64): say where it went.
   const landedInGlobal = opts.scope === 'local' && isSameSampleFolder(folder, env.globalFolder());

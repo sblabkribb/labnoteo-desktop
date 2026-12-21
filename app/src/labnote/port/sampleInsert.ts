@@ -1,8 +1,9 @@
-// Ported from app/vendor/labnoteo/src/sampleActions.ts:139-320 sha256:3eabd41bb69666f6
-// labnoteO 0.142.0, Apache-2.0.
-// Changes: App/LabnotePlugin → SampleEnv (D5); plugin.t → env.t; new Notice(m) → env.host.notify('info', m); pickModal(app, items, { title }) → env.host.pick(items, { title }); plugin.host.editTarget() → env.editTarget(); plugin.fs → env.fs; plugin.settings.globalSampleFolder → env.globalFolder(); plugin.settings.customSampleTypes → env.settings().customSampleTypes; plugin.markUserEdit removed. insertSampleReference takes `target: EditTarget | undefined` and goes through env.insertAtCursor (cell-aware, D20) when there is no target or a table cell editor is active in the target's note, in place of the vendor's tableCellEditorOf/writeIntoCell (#543); the cell's own text before its cursor decides the space writeIntoCell puts before a reference after an aliased one (endsAliasedReference). insertExperimentSamplesTable reads the caret as the end of the table being edited when a cell editor is active (the vendor's "below the table" rule for a table cursor), and makes every edit inside one env.editTarget().batch (one undo step); the batch re-reads the note's text and the list-table ranges after the picker in the Replace branch too, not only in the Insert-one-more branch.
+// Ported from app/vendor/labnoteo/src/sampleActions.ts:139-341 sha256:e68f7d12fd94d71d
+// labnoteO 0.143.0, Apache-2.0.
+// Changes: App/LabnotePlugin → SampleEnv (D5); plugin.t → env.t; new Notice(m) → env.host.notify('info', m); pickModal(app, items, { title }) → env.host.pick(items, { title }); plugin.host.editTarget() → env.editTarget(); plugin.fs → env.fs; plugin.settings.globalSampleFolder → env.globalFolder(); plugin.settings.customSampleTypes → env.settings().customSampleTypes; plugin.markUserEdit removed. insertSampleReference takes `target: EditTarget | undefined` and goes through env.insertAtCursor (cell-aware, D20) when there is no target or a table cell editor is active in the target's note, in place of the vendor's tableCellEditorOf/writeIntoCell (#543); the cell's own text before its cursor decides the space writeIntoCell puts before a reference after an aliased one (endsAliasedReference). insertExperimentSamplesTable reads the caret as the end of the table being edited when a cell editor is active (the vendor's "below the table" rule for a table cursor), and makes every edit inside one env.editTarget().batch (one undo step); since 0.143.0 the batch compares the note with the text read at the start instead of re-reading it (see below).
 // Changes: 0.142.0 (#598): the list of experiment samples reads each registry with core readSamplesByType (an unreadable registry throws instead of reading as empty), keys used references with sampleReferenceKey, and lists a Global sample unless a Local one has the same id in any letter case.
-import { endsAliasedReference, isOffsetBeforeBody, maskAiCallouts, planReferenceInsert, type EditTarget } from '@labnoteo/core';
+// Changes: 0.143.0: insertExperimentSamplesTable reads the note's text and the caret before the registry I/O; only sample list tables that start with '|' outside the front matter count; a cursor at a table's first or last character counts as inside it; Replace reveals below a CRLF line end too. Where the vendor applies every change through EditTarget.applyChangesIfCurrent (or replaceRange after comparing the text) and says 'The note changed during sample table insertion. Run the command again.' when the note differs from the text it read, the app compares inside its one edit batch and refuses with the same notice instead of re-reading the table ranges (the 'Insert one more table' re-read is gone, as in the vendor). The vendor's caretGuard around the command (an Obsidian focus quirk) has no app equivalent and is not ported; the app's EditTarget does not implement applyChangesIfCurrent (its batch is the one-undo-step write).
+import { endsAliasedReference, isInFrontMatter, isOffsetBeforeBody, maskAiCallouts, planReferenceInsert, type EditTarget } from '@labnoteo/core';
 import { caretBeforeModal, caretIn } from '@labnoteo/core/lib/caret';
 import {
   buildMarkdownTable,
@@ -94,6 +95,13 @@ export async function insertExperimentSamplesTable(env: SampleEnv): Promise<bool
     env.host.notify('info', env.t('Open a note to insert into.'));
     return false;
   }
+  // Both are read before the registry I/O below: the note is compared with this text before anything is written.
+  const before0 = await target.getText();
+  // Read before the picker below opens: a picker takes the focus, and in Source
+  // mode the editor then reports the cursor at the start of the note (#450).
+  // From a table cell, the outer cursor says nothing about the cell: below the table being edited.
+  const cell = cellEditing(target.path);
+  const caret = cell ? cell.tableEnd : await caretBeforeModal(target);
   const globalFolder = env.globalFolder();
   const local = noteLabsamplesFolder(target.path, globalFolder);
   if (!getExperimentDir(target.path) || isSameSampleFolder(local, globalFolder)) {
@@ -161,13 +169,9 @@ export async function insertExperimentSamplesTable(env: SampleEnv): Promise<bool
 
   // In the UI language, as the scope cells are, whatever an older table used.
   const table = buildMarkdownTable(headers[0], rows, new Set([0]));
-  const before0 = await target.getText();
-  // Read before the picker below opens: a picker takes the focus, and in Source
-  // mode the editor then reports the cursor at the start of the note (#450).
-  // From a table cell, the outer cursor says nothing about the cell: below the table being edited.
-  const cell = cellEditing(target.path);
-  const caret = cell ? cell.tableEnd : await caretBeforeModal(target);
-  const tables0 = findSampleListTableRanges(before0, headers);
+  const tables0 = findSampleListTableRanges(before0, headers).filter(
+    (range) => before0[range.start] === '|' && !isInFrontMatter(before0, range.start),
+  );
   let choice: 'replace' | 'add' | 'cancel' | undefined;
   if (tables0.length > 0) {
     // A second table sat silently under the first (#450).
@@ -195,19 +199,14 @@ export async function insertExperimentSamplesTable(env: SampleEnv): Promise<bool
   }
   // One undo step for every edit below.
   const atEnd = await edit.batch(async (b) => {
-    // Written to from outside (a sync) while the picker was open: the table
-    // ranges are read again, but not the cursor, which is kept from before.
-    let text = before0;
-    let tables = tables0;
-    const now = await b.getText();
-    if (now !== text) {
-      text = now;
-      tables = findSampleListTableRanges(text, headers);
-    }
-    if (choice === 'replace' && tables.length > 0) {
+    // Written to (by hand or from outside) since it was read: nothing is inserted.
+    const text = before0;
+    const tables = tables0;
+    if ((await b.getText()) !== text) return 'changed' as const;
+    if (choice === 'replace') {
       // From the last table, so the earlier ones keep their offsets.
       for (const range of [...tables].reverse()) await b.replaceRange(range.start, range.end, table);
-      const below = tables[0].start + table.length + (text[tables[0].end] === '\n' ? 1 : 0);
+      const below = tables[0].start + table.length + (/^\r?\n/.exec(text.slice(tables[0].end))?.[0].length ?? 0);
       await b.revealOffset?.(below);
       return 'replaced' as const;
     }
@@ -216,7 +215,7 @@ export async function insertExperimentSamplesTable(env: SampleEnv): Promise<bool
     // properties, so it goes at the end like a sample reference does (#360).
     const end = cursor !== text.length && isOffsetBeforeBody(text, cursor);
     // Inside a sample list table's text, a new table would break it: below it instead.
-    const inside = tables.find((range) => cursor > range.start && cursor < range.end);
+    const inside = tables.find((range) => cursor >= range.start && cursor <= range.end);
     const at = end ? text.length : (inside?.end ?? cursor);
     const before = at === 0 || text[at - 1] === '\n' ? (at > 1 && text[at - 2] !== '\n' ? '\n' : '') : '\n\n';
     const after = at >= text.length || text[at] === '\n' ? '\n' : '\n\n';
@@ -226,6 +225,10 @@ export async function insertExperimentSamplesTable(env: SampleEnv): Promise<bool
     await b.revealOffset?.(at + before.length + table.length + after.length);
     return end;
   });
+  if (atEnd === 'changed') {
+    env.host.notify('info', env.t('The note changed during sample table insertion. Run the command again.'));
+    return false;
+  }
   if (atEnd === 'replaced') {
     env.host.notify(
       'info',

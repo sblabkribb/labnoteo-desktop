@@ -289,7 +289,7 @@ describe('SamplesPanel', () => {
   it('the Global "+" writes the global registry', async () => {
     const th = host();
     th.setActive(NOTE);
-    th.answer.prompt('Taq2', '', '');
+    th.answer.prompt('Taq2', '', '', '');
     mount(th);
     const reagent = await findTypeRow('Reagent', 1);
     fireEvent.click(within(reagent).getByRole('button', { name: 'Reagent 샘플 추가 (전역)' }));

@@ -288,7 +288,8 @@ describe('change-experiment-status', () => {
     expect(h.vault.files()[README_PATH]).toBe(before);
     await changeExperimentStatus(h.ctx, DIR, 'in-progress');
     expect(h.vault.files()[README_PATH]).toBe(before);
-    expect(h.notes).toEqual([]);
+    expect(writes()).toEqual([]);
+    expect(h.notes).toEqual([{ kind: 'info', message: '실험 상태를 그대로 두었습니다(in-progress).' }]);
   });
 
   it("with automation 'none' the message has no 'Setup research automation'", async () => {

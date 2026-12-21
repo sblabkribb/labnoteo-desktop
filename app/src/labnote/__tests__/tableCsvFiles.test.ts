@@ -200,8 +200,11 @@ describe('offerTableCsvCleanupOnDelete', () => {
     vi.mocked(fs.trash).mockRejectedValueOnce(new Error('busy'));
     const host = hostOf(fs, true);
     await offerTableCsvCleanupOnDelete(host, ['E/001_X.labnote.md']);
-    expect(host.notify).toHaveBeenCalledWith('info', '1 CSV file(s) moved to the trash.');
-    expect(host.notify).toHaveBeenCalledWith('warn', '1 CSV file(s) could not be moved to the trash.');
     warn.mockRestore();
+    expect(host.notify).toHaveBeenCalledTimes(2);
+    expect(host.notify).toHaveBeenNthCalledWith(1, 'info', '1 CSV file(s) moved to the trash.');
+    expect(host.notify).toHaveBeenNthCalledWith(2, 'warn', '1 old CSV file(s) kept.');
+    expect(await fs.read('E/001_X.labnote_table1.csv')).toBe('a');
+    expect(await fs.exists('E/001_X.labnote_table2.csv')).toBe(false);
   });
 });

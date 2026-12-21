@@ -1,9 +1,10 @@
-// Ported from app/vendor/labnoteo/src/sampleActions.ts:958-1066 sha256:d891d55489d20c3d
-// Ported from app/vendor/labnoteo/src/sampleActions.ts:1086-1132 sha256:0f5f71b2947392f8
-// Ported from app/vendor/labnoteo/src/sampleActions.ts:1409-1498 sha256:5a5e731b8052d094
-// labnoteO 0.142.0, Apache-2.0.
+// Ported from app/vendor/labnoteo/src/sampleActions.ts:986-1101 sha256:a8e8e1271944d679
+// Ported from app/vendor/labnoteo/src/sampleActions.ts:1121-1167 sha256:0f5f71b2947392f8
+// Ported from app/vendor/labnoteo/src/sampleActions.ts:1444-1533 sha256:5a5e731b8052d094
+// labnoteO 0.143.0, Apache-2.0.
 // Changes: App/LabnotePlugin → SampleEnv (D5); plugin.t → env.t; new Notice(m[, ms]) → env.host.notify('info', m) without the duration ('warn' for 'Sample not found'); promptModal/confirmModal(app, …, label, opts) → env.host.prompt/confirm(…, { confirmLabel: label, ...opts }); plugin.host.pick → env.host.pick; plugin.fs → env.fs; plugin.settings.globalSampleFolder → env.globalFolder(); plugin.refreshSampleViews() → env.changed([written registry]); plugin.host.editTarget() → env.editTarget(); processNoteThroughVault → env.processNote. editSampleInteractive refuses an unreadable (conflicted) registry with RegistryUnreadableError before the first prompt, as the create flow does. The reading-view branch of the definition sync is dropped: the app has no reading view, so the active note's definition is replaced through its edit target (one undo step). rewriteStaleAliases has no open-editor branch: ScopedNote has no editor (sampleScope.ts), and env.processNote re-plans on an open note's live buffer and applies the change as one transaction (one undo step per note). otherExperimentsWithSample (1011-1027) was ported ahead in sampleQuery.ts (Task 18) and is imported from there. rewriteStaleAliases skips a note whose env.processNote rejects with NoteBusyError (an open note that is saving or composing), rewrites the rest, and names the skipped notes in its sentence (app key samples.busySkipped). The 0.140.2 alias naming of the storage slot question (#553) is taken as is: the edited sample is named `alias (ID)` there.
 // Changes: 0.142.0 (#572): the location prompt of editSampleInteractive is promptFreeLocation (port/sampleCreate.ts): declining a taken slot goes back to the location, and giving up after that says '{0} was not changed.'.
+// Changes: 0.143.0: editSampleInteractive asks 'Enter CAT No (optional)' for a Reagent or Labware sample after the location (env.host.prompt, pre-filled); cancelling changes nothing; emptying a stored CAT No is named in the removal question ("CAT No '{0}'") and deletes it.
 import { buildSampleDefinitionText, sampleAliasProblem } from '@labnoteo/core/lib/sampleUtils';
 import {
   applyAliasRewrite,
@@ -70,11 +71,18 @@ export async function editSampleInteractive(
     return false;
   }
   const location = placed.location;
+  let catalogNumber: string | null | undefined;
+  if (type === 'Reagent' || type === 'Labware') {
+    const entered = await env.host.prompt({ title: env.t('Enter CAT No (optional)'), value: record.catalogNumber ?? '' });
+    if (entered === undefined) return false;
+    catalogNumber = entered.trim() || null;
+  }
   // An emptied field is easy to submit by accident and nothing brings it back (#471).
   const oldDescription = record.descriptions?.[0]?.trim();
   const clearing = [
     record.alias?.trim() && !alias ? env.t("the alias '{0}'", record.alias.trim()) : '',
     oldDescription && !description ? env.t("the first description '{0}'", oldDescription) : '',
+    record.catalogNumber && catalogNumber === null ? env.t("CAT No '{0}'", record.catalogNumber) : '',
   ].filter(Boolean);
   if (
     clearing.length > 0 &&
@@ -85,7 +93,7 @@ export async function editSampleInteractive(
   ) {
     return false;
   }
-  await upsertSampleRecord(env.fs, folder, type, id, { alias, description, location });
+  await upsertSampleRecord(env.fs, folder, type, id, { alias, description, location, catalogNumber });
   env.changed(registryOf(folder, type));
 
   // Best-effort: keep the active note's `@type;` definition in sync (single
